@@ -100,3 +100,40 @@ RecentMinutes(span: timespan = 6h) {
                 DV_pressure = avg(DV_pressure), Motor_current = avg(Motor_current)
         by deviceId, timestamp = bin(timestamp, 1m)
 }
+
+.create-or-alter function with (folder = "compressor", docstring = "Power BI report: one row per hour of data, with the minutes the leak rule fired, against the documented failures")
+HourlySummary(window: int = 30, threshold: real = 0.9, watch: real = 0.7) {
+    // The same 30-minute rule as LeakEpisodes, counted per hour: how much of each hour was under alarm
+    let minSamples = 0.8 * window * 6;
+    let t0 = bin(toscalar(Telemetry | summarize min(timestamp)), 1m);
+    let t1 = toscalar(Telemetry | summarize max(timestamp)) + 1m;
+    let alarms = Telemetry
+        | make-series n = count(), loaded = countif(Motor_current > 5) default = 0 on timestamp from t0 to t1 step 1m by deviceId
+        | extend nW = series_fir(n, repeat(1, window), false, false), lW = series_fir(loaded, repeat(1, window), false, false)
+        | mv-expand timestamp to typeof(datetime), nW to typeof(real), lW to typeof(real)
+        | where nW >= minSamples
+        | summarize leakMinutes = countif(lW / nW >= threshold), watchMinutes = countif(lW / nW >= watch and lW / nW < threshold)
+            by deviceId, hour = bin(timestamp, 1h);
+    // failures documented in the maintenance reports (Veloso et al., 2022)
+    let failures = datatable(failure: string, fStart: datetime, fEnd: datetime) [
+        "Panne 1 (18 avr.)", datetime(2020-04-18 00:00), datetime(2020-04-18 23:59),
+        "Panne 2 (29-30 mai)", datetime(2020-05-29 23:30), datetime(2020-05-30 06:00),
+        "Panne 3 (5-7 juin)", datetime(2020-06-05 10:00), datetime(2020-06-07 14:30),
+        "Panne 4 (15 juil.)", datetime(2020-07-15 14:30), datetime(2020-07-15 19:00)];
+    Telemetry
+    | summarize samples = count(), loadedPct = round(100.0 * countif(Motor_current > 5) / count(), 1),
+                oilAvg = round(avg(Oil_temperature), 1), oilMax = round(max(Oil_temperature), 1),
+                tp2 = round(avg(TP2), 2), h1 = round(avg(H1), 2)
+        by deviceId, hour = bin(timestamp, 1h)
+    | join kind=leftouter alarms on deviceId, hour
+    | extend leakMinutes = coalesce(leakMinutes, 0), watchMinutes = coalesce(watchMinutes, 0), k = 1
+    | join kind=leftouter (failures | extend k = 1) on k
+    | extend failure = iff(hour < fEnd and hour + 1h > fStart, failure, "")
+    | summarize failure = max(failure) by deviceId, hour, samples, loadedPct, oilAvg, oilMax, tp2, h1, leakMinutes, watchMinutes
+    | project ["Compresseur"] = deviceId, ["Heure"] = hour, ["Jour"] = startofday(hour), ["Mesures"] = samples,
+              ["Temps en charge (%)"] = loadedPct, ["Huile moyenne (°C)"] = oilAvg, ["Huile max (°C)"] = oilMax,
+              ["TP2 moyen (bar)"] = tp2, ["H1 moyen (bar)"] = h1,
+              ["Minutes en fuite probable"] = leakMinutes, ["Minutes à surveiller"] = watchMinutes,
+              ["État"] = case(leakMinutes > 0, "Fuite d'air probable", watchMinutes > 0, "À surveiller", "Normal"),
+              ["Panne documentée"] = iff(failure == "", "Aucune", failure)
+}

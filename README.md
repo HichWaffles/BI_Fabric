@@ -5,7 +5,7 @@ stream into Fabric Real-Time Intelligence. Fabric stores them, a dashboard shows
 Activator emails an alert when an air leak starts.
 
 ```
-prepare_data.py ─► simulate_stream.py ─► Eventstream ─► Eventhouse (KQL) ─► Real-Time Dashboard
+prepare_data.py ─► simulate_stream.py ─► Eventstream ─► Eventhouse (KQL) ─► Real-Time Dashboard, Power BI report
  clean + label       replay, N rows/s      es_metropt    eh_metropt
  the failures                                            table MetroPT_Raw  ─► NewLeakAlerts(), every minute
                                                          + KQL functions       ─► Activator ─► email
@@ -78,6 +78,7 @@ In the workspace's Eventhouse `eh_metropt`, open a KQL queryset and run each com
 | `LeakEpisodes(start, end)` | every leak detected between two dates: start, end, duration, peak oil temperature |
 | `NewLeakAlerts()` | one row per leak whose detection arrived in the last minute: what Activator watches |
 | `RecentMinutes(span)` | per-minute averages for the charts |
+| `HourlySummary()` | one row per hour: time loaded, oil, minutes under the leak rule, documented failure; feeds the Power BI report |
 
 ### 2. Eventstream
 
@@ -126,6 +127,19 @@ from the original and [`kql/03_dashboard.kql`](kql/03_dashboard.kql).
 | ![](docs/screenshots/dashboard-before.jpg) | ![](docs/screenshots/dashboard-leak.jpg) |
 
 ![](docs/screenshots/dashboard-history.jpg)
+
+### 6. Power BI report
+
+The dashboard shows the state now; the report `Rapport_MetroPT` looks back over everything streamed so far. It
+was made from the queryset: run `HourlySummary()`, then **Power BI report**, and saved to the workspace (DirectQuery,
+so it follows the table as data arrives).
+
+- **Minutes en fuite d'air probable, par jour**: how much of each day was under the leak rule;
+- a table, one row per day and documented failure: leak minutes, average time loaded, peak oil temperature. It shows
+  the detections against the maintenance reports, including a leak that runs past a documented failure's end
+  (19 April).
+
+![](docs/screenshots/powerbi-report.jpg)
 
 The alert in Activator, and its single activation for the 15 July leak:
 
